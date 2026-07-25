@@ -78,6 +78,7 @@ namespace Boomguy
             _audioSource.volume = preset.Volume;
             _audioSource.pitch = preset.Pitch;
             _audioSource.spatialBlend = preset.SpatialBlend;
+            _audioSource.dopplerLevel = preset.DopplerLevel;
             _audioSource.loop = loop;
             if (preset.SpacialCurve.length > 1)
                 _audioSource.SetCustomCurve(AudioSourceCurveType.CustomRolloff, preset.SpacialCurve);
