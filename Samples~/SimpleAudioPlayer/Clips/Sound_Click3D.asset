@@ -1,0 +1,61 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0496431e5171a9e4592f6b77dcc2b71d, type: 3}
+  m_Name: Sound_Click3D
+  m_EditorClassIdentifier: Boomguy.Runtime::Boomguy.AudioPreset
+  _resource: {fileID: 8300000, guid: e3ead4f11b8aff94b8e9d578517f5b0f, type: 3}
+  _mixerGroup: {fileID: 1692004917902082105, guid: 32cb88e800665eb428f7e05a44cc5a92, type: 2}
+  _loop: 0
+  _randomStartTime: 0
+  _volume: 1
+  _volumeVariation: 0
+  _pitch: 1
+  _pitchVariation: 2
+  _spatialBlend: 1
+  _minDistance: 8
+  _maxDistance: 40
+  _rolloffMode: 0
+  _rolloffCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 1
+      inSlope: 0
+      outSlope: -1
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    - serializedVersion: 3
+      time: 1
+      value: 0
+      inSlope: -1
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0
+      outWeight: 0
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
+  _spread: 0
+  _dopplerLevel: 1
+  _reverbZoneMix: 1
+  _priority: 128
+  _ignoreListenerPause: 0
+  _bypassEffects: 0
+  _bypassListenerEffects: 0
+  _bypassReverbZones: 0
+  _maxInstances: 8
+  _stealMode: 1
+  _minRetriggerInterval: 0

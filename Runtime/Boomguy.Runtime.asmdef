@@ -1,6 +1,6 @@
 {
     "name": "Boomguy.Runtime",
-    "rootNamespace": "",
+    "rootNamespace": "Boomguy",
     "references": [],
     "includePlatforms": [],
     "excludePlatforms": [],

@@ -1,8 +1,12 @@
 {
     "name": "Boomguy.Editor",
-    "rootNamespace": "",
-    "references": [],
-    "includePlatforms": [],
+    "rootNamespace": "Boomguy",
+    "references": [
+        "Boomguy.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
     "overrideReferences": false,

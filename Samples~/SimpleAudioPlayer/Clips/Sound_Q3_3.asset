@@ -12,14 +12,32 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 0496431e5171a9e4592f6b77dcc2b71d, type: 3}
   m_Name: Sound_Q3_3
   m_EditorClassIdentifier: 
-  Clip: {fileID: 8300000, guid: 291c538083a6b7c41ac3eeeb8128d69a, type: 3}
-  AudioMixerGroup: {fileID: -9002409420600538122, guid: 32cb88e800665eb428f7e05a44cc5a92, type: 2}
-  Volume: 1
-  Pitch: 1
-  SpatialBlend: 1
-  SpacialCurve:
+  _resource: {fileID: 8300000, guid: 291c538083a6b7c41ac3eeeb8128d69a, type: 3}
+  _mixerGroup: {fileID: -149439647046837884, guid: 32cb88e800665eb428f7e05a44cc5a92, type: 2}
+  _loop: 0
+  _randomStartTime: 0
+  _volume: 1
+  _volumeVariation: 0.15
+  _pitch: 1
+  _pitchVariation: 1
+  _spatialBlend: 0
+  _minDistance: 1
+  _maxDistance: 50
+  _rolloffMode: 0
+  _rolloffCurve:
     serializedVersion: 2
     m_Curve: []
     m_PreInfinity: 2
     m_PostInfinity: 2
     m_RotationOrder: 4
+  _spread: 0
+  _dopplerLevel: 1
+  _reverbZoneMix: 1
+  _priority: 64
+  _ignoreListenerPause: 0
+  _bypassEffects: 0
+  _bypassListenerEffects: 0
+  _bypassReverbZones: 0
+  _maxInstances: 4
+  _stealMode: 1
+  _minRetriggerInterval: 0

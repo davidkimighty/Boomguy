@@ -4,14 +4,22 @@ namespace Boomguy
 {
     public static class SoundUtils
     {
-        public static float GetDecibelNormalized(float dB)
+        public const float MinDecibel = -80f;
+        private const float DecibelScale = 20f;
+        private const float DecimalBase = 10f;
+
+        private static readonly float MinLinear = Mathf.Pow(DecimalBase, MinDecibel / DecibelScale);
+
+        public static float DecibelToLinear(float decibel)
         {
-            return Mathf.Pow(10f, dB / 20f);
+            if (decibel <= MinDecibel)
+                return 0f;
+            return Mathf.Pow(DecimalBase, decibel / DecibelScale);
         }
 
-        public static float GetDecibel(float value01)
+        public static float LinearToDecibel(float value01)
         {
-            return Mathf.Log10(Mathf.Clamp(value01, 0.0001f, 1f)) * 20f;
+            return Mathf.Log10(Mathf.Clamp(value01, MinLinear, 1f)) * DecibelScale;
         }
     }
 }
