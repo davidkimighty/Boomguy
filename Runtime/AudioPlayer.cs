@@ -1,38 +1,129 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Audio;
 
 namespace Boomguy
 {
-    public class AudioPlayer : IDisposable
+    public sealed partial class AudioPlayer : IDisposable
     {
-        private struct PresetStats
+        internal sealed class ConcurrencyState
         {
-            public int Count;
-            public float LastPlayTime;
+            internal double LastPlayTime = double.NegativeInfinity;
+            internal int Count;
         }
 
+        internal sealed class BusState
+        {
+            internal AudioBus Bus;
+            internal BusState Parent;
+            internal BusState Trigger;
+            internal float UserVolume = 1f;
+            internal float DuckGain = 1f;
+            internal int RealCount;
+        }
+
+        internal sealed class ParameterState
+        {
+            internal float Value;
+        }
+
+        private readonly struct EndedCallback
+        {
+            internal readonly Action<AudioEndReason> Callback;
+            internal readonly AudioEndReason Reason;
+
+            internal EndedCallback(Action<AudioEndReason> callback, AudioEndReason reason)
+            {
+                Callback = callback;
+                Reason = reason;
+            }
+        }
+
+        private sealed class ReferenceComparer : IEqualityComparer<UnityEngine.Object>
+        {
+            public bool Equals(UnityEngine.Object x, UnityEngine.Object y)
+            {
+                return ReferenceEquals(x, y);
+            }
+
+            public int GetHashCode(UnityEngine.Object obj)
+            {
+                return RuntimeHelpers.GetHashCode(obj);
+            }
+        }
+
+        public const float PresetFade = -1f;
+        public const int DefaultMaxVirtualVoices = 64;
         private const string RootName = "Boomguy";
         private const string VoiceName = "Voice";
+        private const string TickMarkerName = "Boomguy.Tick";
+        private const string PlayMarkerName = "Boomguy.Play";
+        private const string VolumeKeyPrefix = "Boomguy.Volume.";
+        private const int StealHeadroom = 4;
+        private const double DrainDuration = 0.03d;
+        private const float CullThreshold = 0.001f;
+        private const float PromoteThreshold = 0.002f;
+        private const float PromoteStealMargin = 0.5f;
+        private const float EvaluationRate = 10f;
+
+        private static readonly ProfilerMarker TickMarker = new ProfilerMarker(TickMarkerName);
+        private static readonly ProfilerMarker PlayMarker = new ProfilerMarker(PlayMarkerName);
+        private static readonly ReferenceComparer Comparer = new ReferenceComparer();
+
+        internal event Action Ticked;
 
         private readonly AudioMixer _mixer;
         private readonly GameObject _root;
-        private readonly Stack<AudioVoice> _free;
-        private readonly List<AudioVoice> _active;
-        private readonly Dictionary<AudioPreset, PresetStats> _stats = new Dictionary<AudioPreset, PresetStats>();
+        private readonly Stack<AudioVoice> _freeVoices;
+        private readonly List<AudioVoice> _draining;
+        private readonly Stack<AudioInstance> _freeInstances;
+        private readonly List<AudioInstance> _active;
+        private readonly List<EndedCallback> _ended;
+        private readonly List<BusState> _duckers = new List<BusState>();
+        private readonly Dictionary<UnityEngine.Object, ConcurrencyState> _concurrency;
+        private readonly Dictionary<UnityEngine.Object, BusState> _buses;
+        private readonly Dictionary<UnityEngine.Object, ParameterState> _parameters;
+        private readonly Dictionary<UnityEngine.Object, int> _switches;
+        private readonly Dictionary<string, float> _volumes = new Dictionary<string, float>();
         private Transform _listener;
+        private Vector3 _listenerPosition;
+        private AudioPlayerStats _stats;
+        private AudioRandom _random;
         private long _playOrder;
+        private int _realCount;
+        private int _virtualCount;
+        private int _evaluationCursor;
+        private int _parameterVersion;
+        private int _callbackHold;
+        private bool _hasListener;
+        private bool _suspended;
+        private bool _flushing;
         private bool _disposed;
 
-        public AudioPlayer(AudioMixer mixer, int maxVoices)
+        public AudioPlayer(AudioMixer mixer, int maxVoices, int maxVirtualVoices = DefaultMaxVirtualVoices)
         {
             if (maxVoices <= 0)
                 throw new ArgumentOutOfRangeException(nameof(maxVoices));
+            if (maxVirtualVoices < 0)
+                throw new ArgumentOutOfRangeException(nameof(maxVirtualVoices));
             _mixer = mixer;
             MaxVoices = maxVoices;
-            _free = new Stack<AudioVoice>(maxVoices);
-            _active = new List<AudioVoice>(maxVoices);
+            MaxVirtualVoices = maxVirtualVoices;
+            _random = new AudioRandom((uint)Environment.TickCount);
+            int voiceCount = maxVoices + StealHeadroom;
+            int instanceCount = maxVoices + maxVirtualVoices;
+            _freeVoices = new Stack<AudioVoice>(voiceCount);
+            _draining = new List<AudioVoice>(voiceCount);
+            _freeInstances = new Stack<AudioInstance>(instanceCount);
+            _active = new List<AudioInstance>(instanceCount);
+            _ended = new List<EndedCallback>(instanceCount);
+            _concurrency = new Dictionary<UnityEngine.Object, ConcurrencyState>(Comparer);
+            _buses = new Dictionary<UnityEngine.Object, BusState>(Comparer);
+            _parameters = new Dictionary<UnityEngine.Object, ParameterState>(Comparer);
+            _switches = new Dictionary<UnityEngine.Object, int>(Comparer);
             HideFlags hideFlags = Application.isPlaying ? HideFlags.None : HideFlags.DontSave;
             _root = new GameObject(RootName) { hideFlags = hideFlags };
             if (Application.isPlaying)
@@ -40,28 +131,42 @@ namespace Boomguy
             AudioPlayerRunner runner = _root.AddComponent<AudioPlayerRunner>();
             runner.Player = this;
             Transform rootTransform = _root.transform;
-            for (int i = maxVoices - 1; i >= 0; i--)
+            for (int i = voiceCount - 1; i >= 0; i--)
             {
                 GameObject voiceObject = new GameObject($"{VoiceName} {i}") { hideFlags = hideFlags };
                 voiceObject.transform.SetParent(rootTransform, false);
                 AudioSource source = voiceObject.AddComponent<AudioSource>();
                 source.playOnAwake = false;
-                _free.Push(new AudioVoice(this, voiceObject.transform, source));
+                AudioLowPassFilter lowPass = voiceObject.AddComponent<AudioLowPassFilter>();
+                lowPass.enabled = false;
+                _freeVoices.Push(new AudioVoice(voiceObject.transform, source, lowPass));
             }
+            for (int i = 0; i < instanceCount; i++)
+                _freeInstances.Push(new AudioInstance(this));
         }
 
         public int MaxVoices { get; }
-        public int ActiveVoiceCount => _active.Count;
+        public int MaxVirtualVoices { get; }
+        public int ActiveVoiceCount => _realCount;
+        public int VirtualVoiceCount => _virtualCount;
+        public bool HasListener => _listener != null;
         public bool IsDisposed => _disposed;
-        internal int FreeVoiceCount => _free.Count;
-        internal IReadOnlyList<AudioVoice> ActiveVoices => _active;
+        public AudioPlayerStats Stats => _stats;
+        internal IReadOnlyList<AudioInstance> ActiveInstances => _active;
         internal GameObject Root => _root;
+        internal int ParameterVersion => _parameterVersion;
 
         public void Dispose()
         {
             if (_disposed) return;
             for (int i = 0; i < _active.Count; i++)
-                _active[i].Source.Stop();
+            {
+                AudioVoice voice = _active[i].Voice;
+                if (voice != null)
+                    voice.Source.Stop();
+            }
+            for (int i = 0; i < _draining.Count; i++)
+                _draining[i].Source.Stop();
             Invalidate();
             if (_root == null) return;
             if (Application.isPlaying)
@@ -73,38 +178,75 @@ namespace Boomguy
         public void SetListener(Transform listener)
         {
             _listener = listener;
+            RefreshListener();
         }
 
-        public AudioHandle Play(AudioPreset preset, float fadeInDuration = 0f, Action onFinished = null)
+        public void ResetStats()
         {
-            return PlayInternal(preset, Vector3.zero, null, fadeInDuration, onFinished, false, 0d);
+            _stats = default;
+            _stats.PeakVoices = _realCount;
         }
 
-        public AudioHandle Play(AudioPreset preset, Vector3 position, float fadeInDuration = 0f, Action onFinished = null)
+        public AudioHandle Play(AudioPreset preset, float fadeInDuration = PresetFade, Action<AudioEndReason> onEnded = null)
         {
-            return PlayInternal(preset, position, null, fadeInDuration, onFinished, false, 0d);
+            PlayRequest request = new PlayRequest { FadeIn = fadeInDuration, OnEnded = onEnded };
+            return PlayInternal(preset, ref request);
         }
 
-        public AudioHandle Play(AudioPreset preset, Transform follow, float fadeInDuration = 0f, Action onFinished = null)
+        public AudioHandle Play(AudioPreset preset, Vector3 position, float fadeInDuration = PresetFade, Action<AudioEndReason> onEnded = null)
         {
-            return PlayInternal(preset, follow.position, follow, fadeInDuration, onFinished, false, 0d);
+            PlayRequest request = new PlayRequest { Position = position, FadeIn = fadeInDuration, OnEnded = onEnded };
+            return PlayInternal(preset, ref request);
         }
 
-        public AudioHandle PlayScheduled(AudioPreset preset, double dspTime, Action onFinished = null)
+        public AudioHandle Play(AudioPreset preset, Transform follow, float fadeInDuration = PresetFade, Action<AudioEndReason> onEnded = null)
         {
-            return PlayInternal(preset, Vector3.zero, null, 0f, onFinished, true, dspTime);
+            if (follow == null)
+                return default;
+            PlayRequest request = new PlayRequest { Position = follow.position, Follow = follow, FadeIn = fadeInDuration, OnEnded = onEnded };
+            return PlayInternal(preset, ref request);
+        }
+
+        public AudioHandle PlayScheduled(AudioPreset preset, double dspTime, Action<AudioEndReason> onEnded = null)
+        {
+            PlayRequest request = new PlayRequest { DspTime = dspTime, OnEnded = onEnded, Pinned = true };
+            return PlayInternal(preset, ref request);
+        }
+
+        public AudioEventHandle Play(AudioEvent audioEvent, Action<AudioEndReason> onEnded = null)
+        {
+            return PlayEvent(audioEvent, Vector3.zero, null, onEnded);
+        }
+
+        public AudioEventHandle Play(AudioEvent audioEvent, Vector3 position, Action<AudioEndReason> onEnded = null)
+        {
+            return PlayEvent(audioEvent, position, null, onEnded);
+        }
+
+        public AudioEventHandle Play(AudioEvent audioEvent, Transform follow, Action<AudioEndReason> onEnded = null)
+        {
+            if (follow == null)
+                return default;
+            return PlayEvent(audioEvent, follow.position, follow, onEnded);
+        }
+
+        public void SetSwitch(AudioEvent audioEvent, int variant)
+        {
+            _switches[audioEvent] = variant;
         }
 
         public void StopAll(float fadeDuration = 0f, AudioMixerGroup group = null)
         {
             bool allGroups = group == null;
+            _callbackHold++;
             for (int i = _active.Count - 1; i >= 0; i--)
             {
-                if (i >= _active.Count) continue;
-                AudioVoice voice = _active[i];
-                if (allGroups || voice.Preset.MixerGroup == group)
-                    voice.Stop(fadeDuration);
+                AudioInstance instance = _active[i];
+                if (allGroups || ReferenceEquals(instance.Preset.MixerGroup, group))
+                    instance.Stop(fadeDuration);
             }
+            _callbackHold--;
+            FlushCallbacks();
         }
 
         public void PauseAll(AudioMixerGroup group = null)
@@ -112,9 +254,9 @@ namespace Boomguy
             bool allGroups = group == null;
             for (int i = 0; i < _active.Count; i++)
             {
-                AudioVoice voice = _active[i];
-                if (allGroups || voice.Preset.MixerGroup == group)
-                    voice.Pause();
+                AudioInstance instance = _active[i];
+                if (allGroups || ReferenceEquals(instance.Preset.MixerGroup, group))
+                    instance.Pause(PauseReason.Group);
             }
         }
 
@@ -123,57 +265,93 @@ namespace Boomguy
             bool allGroups = group == null;
             for (int i = 0; i < _active.Count; i++)
             {
-                AudioVoice voice = _active[i];
-                if (allGroups || voice.Preset.MixerGroup == group)
-                    voice.Resume();
+                AudioInstance instance = _active[i];
+                if (allGroups || ReferenceEquals(instance.Preset.MixerGroup, group))
+                    instance.Resume(PauseReason.Group);
             }
         }
 
-        public bool SetVolume(string exposedParameter, float value01)
+        public void StopBus(AudioBus bus, float fadeDuration = PresetFade)
         {
-            return _mixer != null && _mixer.SetFloat(exposedParameter, SoundUtils.LinearToDecibel(value01));
+            _callbackHold++;
+            for (int i = _active.Count - 1; i >= 0; i--)
+            {
+                AudioInstance instance = _active[i];
+                if (IsInBus(instance.Bus, bus))
+                    instance.Stop(fadeDuration);
+            }
+            _callbackHold--;
+            FlushCallbacks();
         }
 
-        public bool TryGetVolume(string exposedParameter, out float value01)
+        public void PauseBus(AudioBus bus)
         {
-            value01 = 0f;
-            if (_mixer == null || !_mixer.GetFloat(exposedParameter, out float decibel))
-                return false;
-            value01 = SoundUtils.DecibelToLinear(decibel);
-            return true;
+            for (int i = 0; i < _active.Count; i++)
+            {
+                AudioInstance instance = _active[i];
+                if (IsInBus(instance.Bus, bus))
+                    instance.Pause(PauseReason.Group);
+            }
         }
 
-        public void TransitionToSnapshot(AudioMixerSnapshot snapshot, float duration)
+        public void ResumeBus(AudioBus bus)
         {
-            snapshot.TransitionTo(duration);
+            for (int i = 0; i < _active.Count; i++)
+            {
+                AudioInstance instance = _active[i];
+                if (IsInBus(instance.Bus, bus))
+                    instance.Resume(PauseReason.Group);
+            }
         }
 
-        public void TransitionToSnapshots(AudioMixerSnapshot[] snapshots, float[] weights, float duration)
+        internal AudioHandle PlayPinned(AudioPreset preset, double dspTime, float fadeInDuration, bool playOnce)
         {
-            if (_mixer == null) return;
-            _mixer.TransitionToSnapshots(snapshots, weights, duration);
+            PlayRequest request = new PlayRequest { DspTime = dspTime, FadeIn = fadeInDuration, Pinned = true, PlayOnce = playOnce };
+            return PlayInternal(preset, ref request);
+        }
+
+        internal void SetSuspended(bool suspended)
+        {
+            _suspended = suspended;
         }
 
         internal void Tick(float deltaTime)
         {
+            if (_disposed) return;
+            TickMarker.Begin();
             double dspTime = AudioSettings.dspTime;
+            for (int i = _draining.Count - 1; i >= 0; i--)
+            {
+                AudioVoice voice = _draining[i];
+                if (dspTime < voice.DrainEndDspTime) continue;
+                _draining.RemoveAt(i);
+                voice.Reset();
+                _freeVoices.Push(voice);
+            }
+            bool listenerPaused = AudioListener.pause;
+            bool suspended = _suspended;
+#if UNITY_EDITOR
+            suspended |= UnityEditor.EditorApplication.isPaused;
+#endif
+            int frame = Time.frameCount;
+            RefreshListener();
             for (int i = _active.Count - 1; i >= 0; i--)
             {
-                if (i >= _active.Count) continue;
-                AudioVoice voice = _active[i];
-                if (voice.Tick(deltaTime, dspTime))
-                    Release(voice);
+                AudioInstance instance = _active[i];
+                if (instance.Tick(deltaTime, dspTime, listenerPaused, suspended, frame, out AudioEndReason reason))
+                    End(instance, reason);
             }
+            EvaluateVirtualization(deltaTime);
+            TickDucking(deltaTime);
+            TickMarker.End();
+            FlushCallbacks();
+            Ticked?.Invoke();
         }
 
-        internal void Release(AudioVoice voice)
+        internal void Release(AudioInstance instance, AudioEndReason reason)
         {
-            if (voice.State == AudioVoice.VoiceState.Free) return;
-            RemoveActive(voice);
-            DecrementStats(voice.Preset);
-            Action onFinished = voice.Reset();
-            _free.Push(voice);
-            onFinished?.Invoke();
+            End(instance, reason);
+            FlushCallbacks();
         }
 
         internal void HandleRootDestroyed()
@@ -182,126 +360,24 @@ namespace Boomguy
             Invalidate();
         }
 
-        private AudioHandle PlayInternal(AudioPreset preset, Vector3 position, Transform follow, float fadeInDuration,
-            Action onFinished, bool scheduled, double dspTime)
+        private AudioEventHandle PlayEvent(AudioEvent audioEvent, Vector3 position, Transform follow, Action<AudioEndReason> onEnded)
         {
-            if (_disposed || preset == null || preset.Resource == null)
+            if (_disposed || audioEvent == null)
                 return default;
-            float now = Time.unscaledTime;
-            bool tracked = _stats.TryGetValue(preset, out PresetStats stats);
-            if (tracked && now - stats.LastPlayTime < preset.MinRetriggerInterval)
-                return default;
-            if (IsOutOfRange(preset, position))
-                return default;
-            if (preset.MaxInstances > 0 && stats.Count >= preset.MaxInstances && !TryStealInstance(preset, position))
-                return default;
-            if (_free.Count == 0)
-                StealVoice(preset.Priority);
-            if (_disposed || _free.Count == 0)
-                return default;
-            AudioVoice voice = _free.Pop();
-            voice.Configure(preset, _playOrder++, fadeInDuration, onFinished);
-            if (follow != null)
-                voice.SetFollow(follow);
-            else
-                voice.SetPosition(position);
-            voice.ActiveIndex = _active.Count;
-            _active.Add(voice);
-            _stats.TryGetValue(preset, out stats);
-            stats.Count++;
-            stats.LastPlayTime = now;
-            _stats[preset] = stats;
-            voice.Begin(scheduled, dspTime);
-            return new AudioHandle(voice);
-        }
-
-        private bool IsOutOfRange(AudioPreset preset, Vector3 position)
-        {
-            if (_listener == null || preset.Loop || preset.SpatialBlend < 1f)
-                return false;
-            float maxDistance = preset.MaxDistance;
-            return SqrDistanceToListener(position) > maxDistance * maxDistance;
-        }
-
-        private bool TryStealInstance(AudioPreset preset, Vector3 position)
-        {
-            if (preset.StealMode == VoiceStealMode.Reject)
-                return false;
-            bool byDistance = preset.StealMode == VoiceStealMode.Farthest && _listener != null;
-            AudioVoice victim = FindVictim(preset, false, byDistance);
-            if (victim == null)
-                return false;
-            if (byDistance && victim.State != AudioVoice.VoiceState.Stopping && !IsCloser(position, victim.Transform.position))
-                return false;
-            Release(victim);
-            return true;
-        }
-
-        private void StealVoice(int priority)
-        {
-            AudioVoice victim = FindVictim(null, true, false);
-            if (victim == null) return;
-            if (victim.State == AudioVoice.VoiceState.Stopping || victim.Preset.Priority >= priority)
-                Release(victim);
-        }
-
-        private AudioVoice FindVictim(AudioPreset preset, bool byPriority, bool byDistance)
-        {
-            bool anyPreset = preset == null;
-            AudioVoice victim = null;
-            for (int i = 0; i < _active.Count; i++)
+            int variant = 0;
+            if (_switches.Count > 0)
+                _switches.TryGetValue(audioEvent, out variant);
+            int layerCount = audioEvent.GetLayerCount(variant);
+            AudioEventHandle handle = default;
+            for (int i = 0; i < layerCount; i++)
             {
-                AudioVoice voice = _active[i];
-                if (!anyPreset && voice.Preset != preset) continue;
-                if (victim == null || IsPreferredVictim(voice, victim, byPriority, byDistance))
-                    victim = voice;
+                PlayRequest request = new PlayRequest { Position = position, Follow = follow, FadeIn = PresetFade };
+                request.Delay = audioEvent.GetLayerDelay(variant, i);
+                if (i == 0)
+                    request.OnEnded = onEnded;
+                handle.Set(i, PlayInternal(audioEvent.GetLayerPreset(variant, i), ref request));
             }
-            return victim;
-        }
-
-        private bool IsPreferredVictim(AudioVoice candidate, AudioVoice current, bool byPriority, bool byDistance)
-        {
-            bool candidateStopping = candidate.State == AudioVoice.VoiceState.Stopping;
-            if (candidateStopping != (current.State == AudioVoice.VoiceState.Stopping))
-                return candidateStopping;
-            int candidatePriority = candidate.Preset.Priority;
-            int currentPriority = current.Preset.Priority;
-            if (byPriority && candidatePriority != currentPriority)
-                return candidatePriority > currentPriority;
-            if (byDistance)
-                return IsCloser(current.Transform.position, candidate.Transform.position);
-            return candidate.PlayOrder < current.PlayOrder;
-        }
-
-        private bool IsCloser(Vector3 position, Vector3 other)
-        {
-            return SqrDistanceToListener(position) < SqrDistanceToListener(other);
-        }
-
-        private float SqrDistanceToListener(Vector3 position)
-        {
-            return (position - _listener.position).sqrMagnitude;
-        }
-
-        private void RemoveActive(AudioVoice voice)
-        {
-            int index = voice.ActiveIndex;
-            int last = _active.Count - 1;
-            AudioVoice moved = _active[last];
-            _active[index] = moved;
-            moved.ActiveIndex = index;
-            _active.RemoveAt(last);
-            voice.ActiveIndex = -1;
-        }
-
-        private void DecrementStats(AudioPreset preset)
-        {
-            if (!_stats.TryGetValue(preset, out PresetStats stats)) return;
-            stats.Count--;
-            if (stats.Count <= 0 && preset.MinRetriggerInterval <= 0f)
-                _stats.Remove(preset);
-            else
-                _stats[preset] = stats;
+            return handle;
         }
 
         private void Invalidate()
@@ -310,8 +386,18 @@ namespace Boomguy
             for (int i = 0; i < _active.Count; i++)
                 _active[i].Discard();
             _active.Clear();
-            _free.Clear();
-            _stats.Clear();
+            _freeInstances.Clear();
+            _freeVoices.Clear();
+            _draining.Clear();
+            _ended.Clear();
+            _duckers.Clear();
+            _concurrency.Clear();
+            _buses.Clear();
+            _parameters.Clear();
+            _switches.Clear();
+            _realCount = 0;
+            _virtualCount = 0;
+            Ticked = null;
         }
     }
 }

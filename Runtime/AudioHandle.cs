@@ -1,76 +1,97 @@
+using System.Threading;
 using UnityEngine;
 
 namespace Boomguy
 {
     public readonly struct AudioHandle
     {
-        private readonly AudioVoice _voice;
+        private readonly AudioInstance _instance;
         private readonly int _generation;
 
-        internal AudioHandle(AudioVoice voice)
+        internal AudioHandle(AudioInstance instance)
         {
-            _voice = voice;
-            _generation = voice.Generation;
+            _instance = instance;
+            _generation = instance.Generation;
         }
 
-        public bool IsValid => _voice != null && _voice.Generation == _generation;
-        public bool IsPlaying => IsValid && _voice.IsPlaying;
-        public bool IsPaused => IsValid && _voice.State == AudioVoice.VoiceState.Paused;
-        public AudioPreset Preset => IsValid ? _voice.Preset : null;
-        internal AudioVoice Voice => IsValid ? _voice : null;
+        public bool IsValid => _instance != null && _instance.Generation == _generation;
+        public bool IsPlaying => IsValid && _instance.IsPlaying;
+        public bool IsPaused => IsValid && _instance.IsPaused;
+        public bool IsVirtual => IsValid && _instance.IsVirtual;
+        public AudioPreset Preset => IsValid ? _instance.Preset : null;
+        internal AudioInstance Instance => IsValid ? _instance : null;
 
-        public void Stop(float fadeDuration = 0f)
+        public void Stop(float fadeDuration = AudioPlayer.PresetFade)
         {
             if (!IsValid) return;
-            _voice.Stop(fadeDuration);
+            _instance.Stop(fadeDuration);
         }
 
         public void Pause()
         {
             if (!IsValid) return;
-            _voice.Pause();
+            _instance.Pause(PauseReason.User);
         }
 
         public void Resume()
         {
             if (!IsValid) return;
-            _voice.Resume();
+            _instance.Resume(PauseReason.User);
         }
 
         public void SetVolume(float value01)
         {
             if (!IsValid) return;
-            _voice.SetUserGain(value01);
+            _instance.SetUserGain(value01);
         }
 
         public void FadeTo(float value01, float duration)
         {
             if (!IsValid) return;
-            _voice.FadeTo(value01, duration);
+            _instance.FadeTo(value01, duration);
         }
 
         public void SetPitch(float pitch)
         {
             if (!IsValid) return;
-            _voice.SetPitch(pitch);
+            _instance.SetPitch(pitch);
         }
 
         public void Mute(bool mute)
         {
             if (!IsValid) return;
-            _voice.SetMute(mute);
+            _instance.SetMute(mute);
         }
 
         public void SetPosition(Vector3 position)
         {
             if (!IsValid) return;
-            _voice.SetPosition(position);
+            _instance.SetPosition(position);
         }
 
         public void Follow(Transform target)
         {
             if (!IsValid) return;
-            _voice.SetFollow(target);
+            _instance.SetFollow(target);
+        }
+
+        public void SetParameter(AudioParameter parameter, float value)
+        {
+            if (!IsValid) return;
+            _instance.SetParameter(parameter, value);
+        }
+
+        public async Awaitable<AudioEndReason> WaitForEndAsync(CancellationToken cancellationToken = default)
+        {
+            AudioInstance instance = _instance;
+            int generation = _generation;
+            if (instance == null)
+                return AudioEndReason.Stopped;
+            while (instance.Generation == generation)
+                await Awaitable.NextFrameAsync(cancellationToken);
+            if (instance.TryGetEndReason(generation, out AudioEndReason reason))
+                return reason;
+            return AudioEndReason.Stopped;
         }
     }
 }

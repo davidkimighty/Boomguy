@@ -1,8 +1,8 @@
 {
   "name": "com.davidkimighty.boomguy",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "displayName": "Boomguy",
-  "description": "Pooled audio playback for Unity: ScriptableObject sound presets, a fixed voice budget with priority stealing, safe play handles, positional and follow playback, fades, music crossfades and mixer control.",
+  "description": "Pooled audio playback for Unity: ScriptableObject sound presets, a fixed voice budget with loudness-aware stealing and virtual voices, safe play handles, concurrency groups, buses with ducking, events, parameters, beat-synced music and mixer control.",
   "unity": "6000.1",
   "keywords": [
     "audio",
@@ -23,13 +23,12 @@
     "url": "https://github.com/davidkimighty/Boomguy.git"
   },
   "dependencies": {
-    "com.unity.modules.audio": "1.0.0",
-    "com.unity.ugui": "2.0.0"
+    "com.unity.modules.audio": "1.0.0"
   },
   "samples": [
     {
       "displayName": "Simple Audio Player",
-      "description": "Keyboard click one-shots with pitch variation and instance limits, a positional and an orbiting 3D emitter, pause/resume/stop all, and a master volume slider routed through an Audio Mixer.",
+      "description": "Keyboard click one-shots with pitch variation and instance limits, a positional and an orbiting 3D emitter, pause/resume/stop all, and a master volume slider routed through an Audio Mixer. Requires the uGUI, Input System and Universal RP packages.",
       "path": "Samples~/SimpleAudioPlayer"
     }
   ]
